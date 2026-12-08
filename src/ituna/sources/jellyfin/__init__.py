@@ -1,0 +1,2 @@
+"""Jellyfin REST API adapter."""
+
