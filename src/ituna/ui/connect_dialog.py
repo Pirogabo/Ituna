@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
+
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
@@ -36,14 +38,20 @@ class _ConnectionWorker(QThread):
     def run(self) -> None:
         try:
             session = JellyfinClient(self._server_url).authenticate(
-                self._username, self._password
+                self._username,
+                self._password,
+                cancelled=self.isInterruptionRequested,
             )
+        except CancelledError:
+            return
         except (JellyfinError, ValueError) as error:
             self.failed.emit(str(error))
             return
         finally:
             self._password = ""
 
+        if self.isInterruptionRequested():
+            return
         message = f"Conectado a {session.server.server_name or self._server_url}"
         if self._remember_token:
             try:
@@ -62,6 +70,7 @@ class ConnectDialog(QDialog):
         self.setMinimumWidth(420)
         self.session: JellyfinSession | None = None
         self._worker: _ConnectionWorker | None = None
+        self._close_requested = False
 
         self.server = QLineEdit("http://localhost:8096")
         self.server.setPlaceholderText("https://jellyfin.example")
@@ -98,6 +107,7 @@ class ConnectDialog(QDialog):
     def _connect(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
+        self._close_requested = False
         self.status.setText("Conectando y autenticando…")
         self.connect_button.setEnabled(False)
         self._worker = _ConnectionWorker(
@@ -109,23 +119,31 @@ class ConnectDialog(QDialog):
         self._worker.connected.connect(self._on_connected)
         self._worker.failed.connect(self._on_failed)
         self._worker.finished.connect(self._on_worker_finished)
-        self.cancel_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
         self._worker.start()
 
     def _on_connected(self, session: JellyfinSession, message: str) -> None:
+        if self._close_requested:
+            return
         self.session = session
         self.status.setText(message)
 
     def _on_failed(self, message: str) -> None:
+        if self._close_requested:
+            return
         self.status.setText(message)
 
     def _on_worker_finished(self) -> None:
         worker = self._worker
         self._worker = None
         self.password.clear()
-        self.cancel_button.setEnabled(True)
         if worker is not None:
             worker.deleteLater()
+        if self._close_requested:
+            self.session = None
+            super().reject()
+            return
+        self.cancel_button.setEnabled(True)
         if self.session is not None:
             self.accept()
         else:
@@ -133,13 +151,24 @@ class ConnectDialog(QDialog):
 
     def reject(self) -> None:
         if self._worker is not None and self._worker.isRunning():
-            self.status.setText("Espera a que termine la conexión antes de cerrar.")
+            self._request_cancel()
             return
         super().reject()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._worker is not None and self._worker.isRunning():
+            self._request_cancel()
             event.ignore()
             return
         super().closeEvent(event)
+
+    def _request_cancel(self) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        self._close_requested = True
+        self.status.setText("Cancelando conexión…")
+        self.connect_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        worker.requestInterruption()
 

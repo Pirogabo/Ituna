@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
+from collections.abc import Callable
+from concurrent.futures import CancelledError
 from pathlib import Path
 from urllib.parse import quote
+from urllib.response import addinfourl
 
 from ituna.domain.models import (
     Album,
@@ -31,11 +34,14 @@ class JellyfinSource:
         self.cache_directory = cache_directory
         self.source_id = f"jellyfin:{session.server.server_id}:{session.user_id}"
 
-    def scan(self) -> LibrarySnapshot:
+    def scan(
+        self, *, cancelled: Callable[[], bool] | None = None
+    ) -> LibrarySnapshot:
         views_response = self.client.get_json(
             "/UserViews",
             session=self.session,
             query={"userId": self.session.user_id, "includeHidden": False},
+            cancelled=cancelled,
         )
         views = self._items_response(views_response, "views")
         music_views = [
@@ -68,10 +74,13 @@ class JellyfinSource:
                         "fields": _ITEM_FIELDS,
                         "enableImages": True,
                     },
+                    cancelled=cancelled,
                 )
             )
-        tracks, albums, artists = self._map_audio_items(raw_tracks)
-        playlists = self._load_playlists()
+        if cancelled is not None and cancelled():
+            raise CancelledError()
+        tracks, albums, artists = self._map_audio_items(raw_tracks, cancelled)
+        playlists = self._load_playlists(cancelled)
         return LibrarySnapshot(
             libraries=libraries,
             artists=tuple(artists.values()),
@@ -120,20 +129,42 @@ class JellyfinSource:
             extension = "audio"
         return self.cache_directory / "audio" / f"{digest}.{extension}"
 
-    def download_track(self, track: Track, destination: Path) -> None:
+    def download_track(
+        self,
+        track: Track,
+        destination: Path,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        progress: Callable[[int, int | None], None] | None = None,
+    ) -> None:
         if track.source_id != self.source_id:
             raise ValueError("Track belongs to a different source")
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(destination.name + ".part")
         try:
             self.client.download_item(
-                track.source_item_id, temporary, session=self.session
+                track.source_item_id,
+                temporary,
+                session=self.session,
+                cancelled=cancelled,
+                progress=progress,
             )
             if temporary.stat().st_size == 0:
                 raise JellyfinError("Jellyfin returned an empty media file")
             temporary.replace(destination)
         finally:
             temporary.unlink(missing_ok=True)
+
+    def open_audio_stream(
+        self, track: Track, *, byte_range: str | None = None
+    ) -> addinfourl:
+        if track.source_id != self.source_id:
+            raise ValueError("Track belongs to a different source")
+        return self.client.open_audio_stream(
+            track.source_item_id,
+            session=self.session,
+            byte_range=byte_range,
+        )
 
     @staticmethod
     def _image_extension(data: bytes) -> str:
@@ -147,7 +178,9 @@ class JellyfinSource:
             return ".webp"
         return ".img"
 
-    def _load_playlists(self) -> tuple[Playlist, ...]:
+    def _load_playlists(
+        self, cancelled: Callable[[], bool] | None = None
+    ) -> tuple[Playlist, ...]:
         playlist_items = self.client.iter_items(
             session=self.session,
             page_size=_PAGE_SIZE,
@@ -157,9 +190,12 @@ class JellyfinSource:
                 "recursive": True,
                 "enableImages": True,
             },
+            cancelled=cancelled,
         )
         playlists: list[Playlist] = []
         for item in playlist_items:
+            if cancelled is not None and cancelled():
+                raise CancelledError()
             playlist_item_id = item.get("Id")
             if not isinstance(playlist_item_id, str):
                 continue
@@ -167,6 +203,7 @@ class JellyfinSource:
                 f"/Playlists/{quote(playlist_item_id, safe='')}/Items",
                 session=self.session,
                 query={"userId": self.session.user_id},
+                cancelled=cancelled,
             )
             entries = self._items_response(response, "playlist items")
             track_ids = tuple(
@@ -185,12 +222,16 @@ class JellyfinSource:
         return tuple(playlists)
 
     def _map_audio_items(
-        self, items: list[dict[str, object]]
+        self,
+        items: list[dict[str, object]],
+        cancelled: Callable[[], bool] | None = None,
     ) -> tuple[tuple[Track, ...], dict[str, Album], dict[str, Artist]]:
         artists: dict[str, Artist] = {}
         albums: dict[str, Album] = {}
         tracks: dict[str, Track] = {}
         for item in items:
+            if cancelled is not None and cancelled():
+                raise CancelledError()
             item_id = item.get("Id")
             if not isinstance(item_id, str):
                 continue

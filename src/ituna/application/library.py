@@ -13,12 +13,16 @@ class LibraryCatalog:
     def remove_source(self, source_id: str) -> None:
         self._snapshots.pop(source_id, None)
 
-    def snapshot(self) -> LibrarySnapshot:
+    def snapshot(self, source_id: str | None = None) -> LibrarySnapshot:
+        if source_id is not None:
+            return self._snapshots.get(source_id, LibrarySnapshot())
         return LibrarySnapshot.combine(*self._snapshots.values())
 
-    def search(self, query: str) -> tuple[Track, ...]:
+    def search(
+        self, query: str, source_id: str | None = None
+    ) -> tuple[Track, ...]:
         needle = query.strip().casefold()
-        snapshot = self.snapshot()
+        snapshot = self.snapshot(source_id)
         if not needle:
             return snapshot.tracks
         artists = {artist.id: artist.name for artist in snapshot.artists}
@@ -29,10 +33,17 @@ class LibraryCatalog:
             )
             for album in snapshot.albums
         }
+        playlist_track_ids = {
+            track_id
+            for playlist in snapshot.playlists
+            if needle in playlist.name.casefold()
+            for track_id in playlist.track_ids
+        }
         return tuple(
             track
             for track in snapshot.tracks
-            if needle
+            if track.id in playlist_track_ids
+            or needle
             in " ".join(
                 (
                     track.title,
@@ -45,11 +56,19 @@ class LibraryCatalog:
             ).casefold()
         )
 
-    def tracks_for_album(self, album: Album) -> tuple[Track, ...]:
-        return tuple(track for track in self.snapshot().tracks if track.album_id == album.id)
+    def tracks_for_album(
+        self, album: Album, source_id: str | None = None
+    ) -> tuple[Track, ...]:
+        return tuple(
+            track
+            for track in self.snapshot(source_id).tracks
+            if track.album_id == album.id
+        )
 
-    def tracks_for_artist(self, artist: Artist) -> tuple[Track, ...]:
-        snapshot = self.snapshot()
+    def tracks_for_artist(
+        self, artist: Artist, source_id: str | None = None
+    ) -> tuple[Track, ...]:
+        snapshot = self.snapshot(source_id)
         albums_by_id = {album.id: album for album in snapshot.albums}
         return tuple(
             track for track in snapshot.tracks
@@ -60,8 +79,12 @@ class LibraryCatalog:
             )
         )
 
-    def tracks_for_playlist(self, playlist: Playlist) -> tuple[Track, ...]:
-        tracks_by_id = {track.id: track for track in self.snapshot().tracks}
+    def tracks_for_playlist(
+        self, playlist: Playlist, source_id: str | None = None
+    ) -> tuple[Track, ...]:
+        tracks_by_id = {
+            track.id: track for track in self.snapshot(source_id).tracks
+        }
         return tuple(
             tracks_by_id[track_id]
             for track_id in playlist.track_ids

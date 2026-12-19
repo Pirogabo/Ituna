@@ -5,7 +5,9 @@ import os
 import threading
 import time
 import unittest
+from concurrent.futures import CancelledError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -83,6 +85,42 @@ class ConnectDialogIntegrationTests(unittest.TestCase):
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(dialog.password.text(), "")
         self.assertIsNone(dialog._worker)
+        dialog.deleteLater()
+
+    def test_cancelled_authentication_closes_without_waiting_in_the_gui(self) -> None:
+        authentication_started = threading.Event()
+
+        class CancellableClient:
+            def __init__(self, _server_url: str) -> None:
+                pass
+
+            def authenticate(self, _username, _password, *, cancelled):
+                authentication_started.set()
+                while not cancelled():
+                    time.sleep(0.005)
+                raise CancelledError()
+
+        dialog = ConnectDialog()
+        dialog.password.setText("do-not-retain")
+        loop = QEventLoop()
+        with patch("ituna.ui.connect_dialog.JellyfinClient", CancellableClient):
+            dialog._connect()
+            worker = dialog._worker
+            self.assertIsNotNone(worker)
+            assert worker is not None
+            self.assertTrue(authentication_started.wait(1))
+            worker.finished.connect(loop.quit)
+            started = time.monotonic()
+            dialog.reject()
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertTrue(dialog._close_requested)
+            QTimer.singleShot(3000, loop.quit)
+            loop.exec()
+            self.app.processEvents()
+
+        self.assertIsNone(dialog._worker)
+        self.assertEqual(dialog.password.text(), "")
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
         dialog.deleteLater()
 
 

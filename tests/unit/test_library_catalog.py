@@ -1,10 +1,39 @@
 import unittest
 
 from ituna.application.library import LibraryCatalog
-from ituna.domain.models import Album, Artist, LibrarySnapshot, Track
+from ituna.domain.models import Album, Artist, LibrarySnapshot, Playlist, Track
 
 
 class LibraryCatalogTests(unittest.TestCase):
+    def test_snapshot_and_search_can_be_limited_to_one_source(self) -> None:
+        first = Track(
+            "first:track",
+            "First",
+            (),
+            None,
+            90,
+            "first",
+            "first-item",
+            "audio/flac",
+        )
+        second = Track(
+            "second:track",
+            "Second",
+            (),
+            None,
+            90,
+            "second",
+            "second-item",
+            "audio/mp3",
+        )
+        catalog = LibraryCatalog()
+        catalog.replace_source("first", LibrarySnapshot(tracks=(first,)))
+        catalog.replace_source("second", LibrarySnapshot(tracks=(second,)))
+
+        self.assertEqual(catalog.snapshot("first").tracks, (first,))
+        self.assertEqual(catalog.search("second", source_id="second"), (second,))
+        self.assertEqual(catalog.snapshot("unknown").tracks, ())
+
     def test_search_matches_track_artist_album_and_genre(self) -> None:
         artist = Artist("artist-1", "Blue Artist")
         album = Album("album-1", "Night Record", (artist.id,))
@@ -28,6 +57,16 @@ class LibraryCatalogTests(unittest.TestCase):
         self.assertEqual(catalog.search("blue"), (track,))
         self.assertEqual(catalog.search("night record"), (track,))
         self.assertEqual(catalog.search("ambient"), (track,))
+        catalog.replace_source(
+            "local",
+            LibrarySnapshot(
+                artists=(artist,),
+                albums=(album,),
+                tracks=(track,),
+                playlists=(Playlist("playlist", "Evening Mix", (track.id,), "local"),),
+            ),
+        )
+        self.assertEqual(catalog.search("evening mix"), (track,))
         self.assertEqual(catalog.search("not present"), ())
 
     def test_album_artist_search_and_artist_tracks_include_compilations(self) -> None:

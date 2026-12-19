@@ -6,6 +6,23 @@ Investigation only. Ituna does not currently mount, modify or synchronize an
 iPhone. In particular, a successful copy into the media directory does not prove
 that the native Music app will index or play those files.
 
+## Current Linux inspection boundary
+
+Ituna's device module can enumerate a connected iOS device through
+libimobiledevice when `idevice_id` and `usbmuxd` are available. It checks local
+pairing records with `idevicepair list`; an unpaired device is reported without
+starting a pairing handshake. For an available pairing, `ideviceinfo -s` is used
+for basic metadata, and the optional disk-usage query is accepted only when it
+returns valid capacity values. If the pairing-record command is unavailable,
+only the simple `ideviceinfo -s` mode is attempted. This is inspection, not
+library access.
+
+The module does not invoke `ifuse`, AFC2, SSH, `idevicepair pair/validate`, mount
+commands or any library-writing API. It does not read
+`MediaLibrary.sqlitedb`, media files or artwork records, and cannot make claims
+about how the native Music app reloads a library. The iOS filesystem and mount
+point are intentionally left unavailable.
+
 ## Questions to resolve
 
 1. Which AFC service is exposed by a jailbroken iOS 6.1.3 device, and does
@@ -35,4 +52,10 @@ that the native Music app will index or play those files.
   native Music synchronization.
 
 No schema edits or library-reload mechanism are considered verified by this note.
+
+Future device-to-Jellyfin metadata import is also unimplemented. It should use a
+separate review flow with match-confidence evidence, stable device-to-Jellyfin
+ID mapping, per-field conflict previews and explicit confirmation. An import
+must never be treated as proof that the native iOS Music database has been
+updated or reloaded.
 

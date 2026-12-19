@@ -70,6 +70,8 @@ class Playlist:
     name: str
     track_ids: tuple[str, ...]
     source_id: str
+    mutable: bool = False
+    artwork_uri: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id or not self.name or not self.source_id:

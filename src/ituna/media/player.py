@@ -63,6 +63,19 @@ class PlaybackController(QObject):
         self._index = start_index
         self._load_current()
 
+    def queue_tracks(self, tracks: tuple[Track, ...]) -> None:
+        if not tracks:
+            return
+        existing_ids = {track.id for track in self._queue}
+        additions = tuple(track for track in tracks if track.id not in existing_ids)
+        if not additions:
+            return
+        self._queue = (*self._queue, *additions)
+        self.queue_changed.emit(self._queue)
+        if self._index < 0:
+            self._index = 0
+            self._load_current()
+
     def play_index(self, index: int) -> None:
         if not 0 <= index < len(self._queue):
             raise IndexError("Playback queue index is out of range")
@@ -109,6 +122,18 @@ class PlaybackController(QObject):
             return
         self._resolving_track_id = None
         self.player.setSource(QUrl.fromLocalFile(str(path.resolve())))
+        self.player.play()
+
+    def play_stream_url(self, track_id: str, url: str) -> None:
+        track = self.current_track
+        if track is None or track.id != track_id:
+            return
+        parsed_url = QUrl(url)
+        if parsed_url.scheme() != "http" or parsed_url.host() != "127.0.0.1":
+            self.fail_track(track_id, "La URL de transmisión local no es válida.")
+            return
+        self._resolving_track_id = None
+        self.player.setSource(parsed_url)
         self.player.play()
 
     def fail_track(self, track_id: str, message: str) -> None:

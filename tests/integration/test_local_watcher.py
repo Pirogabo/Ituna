@@ -5,7 +5,12 @@ import unittest
 import wave
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEventLoop,
+    QTimer,
+    qInstallMessageHandler,
+)
 
 from ituna.application.local_watch import LocalLibraryWatcher
 from ituna.sources.local.scanner import LocalLibrarySource
@@ -46,6 +51,23 @@ class LocalLibraryWatcherIntegrationTests(unittest.TestCase):
             snapshot = source.scan()
             self.assertEqual(len(snapshot.tracks), 1)
             watcher.update_paths(source.watched_paths)
+
+    def test_empty_paths_do_not_call_watcher_with_an_empty_list(self) -> None:
+        watcher = LocalLibraryWatcher()
+        messages: list[str] = []
+        previous_handler = qInstallMessageHandler(
+            lambda _kind, _context, message: messages.append(message)
+        )
+        try:
+            watcher.update_paths(())
+            watcher.update_paths(("",))
+        finally:
+            qInstallMessageHandler(previous_handler)
+
+        self.assertEqual(watcher._watcher.files(), [])
+        self.assertEqual(watcher._watcher.directories(), [])
+        self.assertFalse(any("addPaths: list is empty" in item for item in messages))
+        watcher.stop()
 
 
 if __name__ == "__main__":

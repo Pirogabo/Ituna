@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
+from concurrent.futures import CancelledError
 import hashlib
 import mimetypes
 import os
@@ -53,27 +55,43 @@ class LocalLibrarySource:
         self.watched_paths: tuple[str, ...] = (str(self.root),)
         self.scan_warnings: tuple[str, ...] = ()
 
-    def scan(self) -> LibrarySnapshot:
+    def scan(
+        self, *, cancelled: Callable[[], bool] | None = None
+    ) -> LibrarySnapshot:
         files: list[Path] = []
         playlist_files: list[Path] = []
         watched: set[str] = {str(self.root)}
         warnings: list[str] = []
+        visited_directories: set[tuple[int, int]] = set()
+
+        def check_cancelled() -> None:
+            if cancelled is not None and cancelled():
+                raise CancelledError()
 
         def record_walk_error(error: OSError) -> None:
             warnings.append(f"{error.filename or self.root}: {error}")
 
         for directory, subdirectories, filenames in os.walk(
-            self.root, followlinks=False, onerror=record_walk_error
+            self.root, followlinks=True, onerror=record_walk_error
         ):
-            subdirectories[:] = sorted(
-                name
-                for name in subdirectories
-                if not name.startswith(".")
-                and not (Path(directory) / name).is_symlink()
-            )
+            check_cancelled()
             current = Path(directory)
+            try:
+                stat = current.stat()
+            except OSError as error:
+                record_walk_error(error)
+                subdirectories.clear()
+                continue
+            identity = (stat.st_dev, stat.st_ino)
+            if identity in visited_directories:
+                subdirectories.clear()
+                filenames.clear()
+                continue
+            visited_directories.add(identity)
+            subdirectories[:] = sorted(subdirectories)
             watched.add(str(current))
             for name in sorted(filenames):
+                check_cancelled()
                 path = current / name
                 if path.suffix.casefold() in SUPPORTED_EXTENSIONS:
                     files.append(path)
@@ -87,8 +105,11 @@ class LocalLibrarySource:
         tracks: list[Track] = []
         content_tracks: dict[str, list[str]] = {}
         for path in files:
+            check_cancelled()
             try:
-                track, album, artist_records, content_hash = self._read_track(path)
+                track, album, artist_records, content_hash = self._read_track(
+                    path, cancelled=cancelled
+                )
             except (LocalScanError, OSError, MutagenError, ValueError) as error:
                 warnings.append(f"{path}: {error}")
                 continue
@@ -114,6 +135,7 @@ class LocalLibrarySource:
         }
         playlists: list[Playlist] = []
         for path in playlist_files:
+            check_cancelled()
             playlist = self._read_playlist(path, tracks_by_location, warnings)
             if playlist is not None:
                 playlists.append(playlist)
@@ -134,7 +156,13 @@ class LocalLibrarySource:
             duplicates=duplicates,
         )
 
-    def download_track(self, track: Track, destination: Path) -> None:
+    def download_track(
+        self,
+        track: Track,
+        destination: Path,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> None:
         if track.source_id != self.source_id or track.location is None:
             raise ValueError("Track does not belong to this local source")
         source = Path(track.location)
@@ -143,6 +171,8 @@ class LocalLibrarySource:
         try:
             with source.open("rb") as input_file, temporary.open("wb") as output_file:
                 while chunk := input_file.read(1024 * 1024):
+                    if cancelled is not None and cancelled():
+                        raise CancelledError()
                     output_file.write(chunk)
             temporary.replace(destination)
         finally:
@@ -163,7 +193,10 @@ class LocalLibrarySource:
         return path
 
     def _read_track(
-        self, path: Path
+        self,
+        path: Path,
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> tuple[Track, Album | None, tuple[Artist, ...], str]:
         try:
             audio = open_audio(path, easy=True)
@@ -210,7 +243,7 @@ class LocalLibrarySource:
             )
 
         stat = path.stat()
-        file_digest = self._file_sha256(path)
+        file_digest = self._file_sha256(path, cancelled=cancelled)
         stable_path_id = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:24]
         mime_type = mimetypes.guess_type(path.name)[0] or "audio/unknown"
         info = audio.info
@@ -426,10 +459,14 @@ class LocalLibrarySource:
         return ".img"
 
     @staticmethod
-    def _file_sha256(path: Path) -> str:
+    def _file_sha256(
+        path: Path, *, cancelled: Callable[[], bool] | None = None
+    ) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as media_file:
             while chunk := media_file.read(1024 * 1024):
+                if cancelled is not None and cancelled():
+                    raise CancelledError()
                 digest.update(chunk)
         return digest.hexdigest()
 
